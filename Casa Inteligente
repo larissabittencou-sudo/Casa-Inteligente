@@ -1,0 +1,112 @@
+// sensibilidade
+const int limiteLuz = 250; 
+
+const int luz = 7;         // LED Verde (Luz interna)
+const int alarme = 6;      // LED Vermelho (Alarme)
+const int pinoBuzzer = 9;  // Buzzer
+
+const int botaoAlarme = 2; // Botão que arma/desarma o alarme
+const int botaoLuz = 4;    // Botão da luz interna
+const int pinoLDR = A0;    // Fotorresistor
+
+// Variáveis de estado
+int leituraLDR = 0;
+bool alarmeAtivo = false;
+bool alarmeDisparado = false;
+bool luzLigada = false;
+
+// Controle dos botões 
+bool estadoAnteriorAlarme = LOW;
+bool estadoAnteriorLuz = LOW;
+unsigned long ultimoCliqueAlarme = 0;
+unsigned long ultimoCliqueLuz = 0;
+const unsigned long tempoDebounce = 200;
+
+// Controle do pisca e do Monitor Serial
+unsigned long tempoAnteriorPisca = 0;
+unsigned long tempoAnteriorSerial = 0;
+bool estadoLedAlarme = LOW;
+
+void setup() {
+  Serial.begin(9600);
+
+  pinMode(luz, OUTPUT);
+  pinMode(alarme, OUTPUT);
+  pinMode(pinoBuzzer, OUTPUT);
+
+  pinMode(botaoAlarme, INPUT);
+  pinMode(botaoLuz, INPUT);
+  pinMode(pinoLDR, INPUT);
+
+  digitalWrite(luz, LOW);
+  digitalWrite(alarme, LOW);
+  noTone(pinoBuzzer);
+}
+
+void loop() {
+  unsigned long tempoAtual = millis();
+
+  // BOTÃO DO ALARME (Pino 2)
+  bool leituraAlarme = digitalRead(botaoAlarme);
+  if (leituraAlarme == HIGH && estadoAnteriorAlarme == LOW && (tempoAtual - ultimoCliqueAlarme > tempoDebounce)) {
+    alarmeAtivo = !alarmeAtivo;
+    if (!alarmeAtivo) {
+      alarmeDisparado = false;
+    }
+    ultimoCliqueAlarme = tempoAtual;
+  }
+  estadoAnteriorAlarme = leituraAlarme;
+
+  // MONITORAMENTO DO LDR
+  leituraLDR = analogRead(pinoLDR);
+  
+  // alarme ligado, luz dispara
+  if (alarmeAtivo && leituraLDR < limiteLuz) {
+    alarmeDisparado = true;
+  }
+
+  // BOTÃO DA LUZ INTERNA 
+  bool leituraLuz = digitalRead(botaoLuz);
+  if (leituraLuz == HIGH && estadoAnteriorLuz == LOW && (tempoAtual - ultimoCliqueLuz > tempoDebounce)) {
+    luzLigada = !luzLigada;
+    ultimoCliqueLuz = tempoAtual;
+  }
+  estadoAnteriorLuz = leituraLuz;
+  digitalWrite(luz, luzLigada);
+
+  // CONTROLE DO BUZZER E LED DO ALARME
+  if (alarmeDisparado) {
+    // buzzer e led pisca
+    tone(pinoBuzzer, 1000);
+    if (tempoAtual - tempoAnteriorPisca >= 150) {
+      tempoAnteriorPisca = tempoAtual;
+      estadoLedAlarme = !estadoLedAlarme;
+    }
+    digitalWrite(alarme, estadoLedAlarme);
+
+  } else if (alarmeAtivo) {
+    // buzzer mudo e LED vermelho piscando 
+    noTone(pinoBuzzer);
+    if (tempoAtual - tempoAnteriorPisca >= 500) {
+      tempoAnteriorPisca = tempoAtual;
+      estadoLedAlarme = !estadoLedAlarme;
+    }
+    digitalWrite(alarme, estadoLedAlarme);
+
+  } else {
+    //tudo apagado e mudo
+    noTone(pinoBuzzer);
+    digitalWrite(alarme, LOW);
+    estadoLedAlarme = LOW;
+  }
+
+  // MOSTRA A LEITURA NO MONITOR SERIAL A CADA 400ms
+  if (tempoAtual - tempoAnteriorSerial >= 400) {
+    tempoAnteriorSerial = tempoAtual;
+    Serial.print("Valor atual do LDR: ");
+    Serial.print(leituraLDR);
+    Serial.print(" (Limite configurado: ");
+    Serial.print(limiteLuz);
+    Serial.println(")");
+  }
+}
