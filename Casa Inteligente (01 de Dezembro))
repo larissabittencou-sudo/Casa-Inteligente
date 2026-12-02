@@ -1,0 +1,233 @@
+#include <Servo.h>
+#include <LiquidCrystal.h>
+
+
+// CONFIGURAÇÕES E SENSIBILIDADE
+const int limiteLuz = 250;                    // Sensibilidade do LDR (laser)
+const int distanciaCarro = 30;                // Distância em cm para abrir o portão (<= 30cm)
+const unsigned long tempoPortaoAberto = 5000; // Tempo que o portão fica aberto (5 segundos)
+const unsigned long tempoMensagemLCD = 3000;  // Tempo que a mensagem de ação fica na tela (3s)
+
+
+// Inicializa o LCD nos pinos: RS(12), E(13), DB4(A1), DB5(A2), DB6(A3), DB7(A4)
+LiquidCrystal lcd(12, 13, A1, A2, A3, A4);
+
+// Pinos dos LEDs e Buzzer
+const int luz = 7;           // LED Verde (Luz interna)
+const int alarme = 6;        // LED Vermelho (Alarme)
+const int pinoBuzzer = 9;    // Buzzer
+
+// Pinos dos Botões e Sensor LDR
+const int botaoAlarme = 2;   // Botão que liga/desliga o alarme
+const int botaoLuz = 4;      // Botão da luz interna
+const int pinoLDR = A0;      // Fotorresistor (laser da garagem)
+
+// Pinos da Garagem
+const int pinoServo = 10;     // Fio de sinal do Servo motor
+const int pinoUltrassom = 11; // Pino SIG do sensor ultrassônico PING)))
+
+Servo portaoGaragem;
+
+// Variáveis de estado da Casa/Alarme
+int leituraLDR = 0;
+bool alarmeAtivo = false;
+bool alarmeDisparado = false;
+bool luzLigada = false;
+
+// Controle dos botões (debounce)
+bool estadoAnteriorAlarme = LOW;
+bool estadoAnteriorLuz = LOW;
+unsigned long ultimoCliqueAlarme = 0;
+unsigned long ultimoCliqueLuz = 0;
+const unsigned long tempoDebounce = 200;
+
+// Controle de tempos (millis)
+unsigned long tempoAnteriorPisca = 0;
+unsigned long tempoAnteriorSerial = 0;
+unsigned long tempoAnteriorUltrassom = 0;
+bool estadoLedAlarme = LOW;
+
+// Variáveis de estado da Garagem
+int distancia = 0;
+bool portaoAberto = false;
+unsigned long momentoAberturaPortao = 0;
+
+// Controle de mensagens do LCD
+bool exibindoAcaoLCD = false;
+unsigned long momentoMensagemLCD = 0;
+String ultimaLinha1 = "";
+String ultimaLinha2 = "";
+
+// Atualiza o LCD apenas quando o texto mudar (evita piscar a tela)
+void atualizarLCD(String linha1, String linha2) {
+  if (linha1 != ultimaLinha1 || linha2 != ultimaLinha2) {
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print(linha1);
+    lcd.setCursor(0, 1);
+    lcd.print(linha2);
+    ultimaLinha1 = linha1;
+    ultimaLinha2 = linha2;
+  }
+}
+
+// Exibe uma mensagem temporária de ação na tela
+void mostrarAcaoLCD(String linha1, String linha2) {
+  exibindoAcaoLCD = true;
+  momentoMensagemLCD = millis();
+  atualizarLCD(linha1, linha2);
+}
+
+long lerDistanciaCM(int pinoSig) {
+  pinMode(pinoSig, OUTPUT);
+  digitalWrite(pinoSig, LOW);
+  delayMicroseconds(2);
+  digitalWrite(pinoSig, HIGH);
+  delayMicroseconds(5);
+  digitalWrite(pinoSig, LOW);
+
+  pinMode(pinoSig, INPUT);
+  long duracao = pulseIn(pinoSig, HIGH, 25000);
+  if (duracao == 0) return 999;
+  return duracao * 0.01723;
+}
+
+void setup() {
+  Serial.begin(9600);
+
+  // Inicia o Display LCD 16x2
+  lcd.begin(16, 2);
+  mostrarAcaoLCD("Sistema Casa", "Pronto!");
+
+  pinMode(luz, OUTPUT);
+  pinMode(alarme, OUTPUT);
+  pinMode(pinoBuzzer, OUTPUT);
+
+  pinMode(botaoAlarme, INPUT);
+  pinMode(botaoLuz, INPUT);
+  pinMode(pinoLDR, INPUT);
+
+  portaoGaragem.attach(pinoServo, 500, 2500);
+  portaoGaragem.write(0); // Inicia com o portão fechado
+
+  digitalWrite(luz, LOW);
+  digitalWrite(alarme, LOW);
+  noTone(pinoBuzzer);
+}
+
+void loop() {
+  unsigned long tempoAtual = millis();
+
+  
+  //BOTÃO DO ALARME (Pino 2)
+  
+  bool leituraAlarme = digitalRead(botaoAlarme);
+  if (leituraAlarme == HIGH && estadoAnteriorAlarme == LOW && (tempoAtual - ultimoCliqueAlarme > tempoDebounce)) {
+    alarmeAtivo = !alarmeAtivo;
+    if (!alarmeAtivo) {
+      alarmeDisparado = false;
+      mostrarAcaoLCD("Alarme:", "DESATIVADO");
+    } else {
+      mostrarAcaoLCD("Alarme:", "ATIVADO");
+    }
+    ultimoCliqueAlarme = tempoAtual;
+  }
+  estadoAnteriorAlarme = leituraAlarme;
+
+  
+  //MONITORAMENTO DO LASER (LDR no A0)
+  
+  leituraLDR = analogRead(pinoLDR);
+  
+  if (alarmeAtivo && leituraLDR < limiteLuz && !alarmeDisparado) {
+    alarmeDisparado = true;
+  }
+
+  
+  // BOTÃO DA LUZ INTERNA (Pino 4)
+  
+  bool leituraLuz = digitalRead(botaoLuz);
+  if (leituraLuz == HIGH && estadoAnteriorLuz == LOW && (tempoAtual - ultimoCliqueLuz > tempoDebounce)) {
+    luzLigada = !luzLigada;
+    mostrarAcaoLCD("Luz Interna:", luzLigada ? "LIGADA" : "DESLIGADA");
+    ultimoCliqueLuz = tempoAtual;
+  }
+  estadoAnteriorLuz = leituraLuz;
+  digitalWrite(luz, luzLigada);
+
+  
+  // CONTROLE DA GARAGEM
+ 
+  if (tempoAtual - tempoAnteriorUltrassom >= 150) {
+    tempoAnteriorUltrassom = tempoAtual;
+    distancia = lerDistanciaCM(pinoUltrassom);
+
+    if (!portaoAberto && distancia > 0 && distancia <= distanciaCarro) {
+      portaoGaragem.write(90);
+      portaoAberto = true;
+      momentoAberturaPortao = tempoAtual;
+      mostrarAcaoLCD("Garagem:", "ABRINDO PORTAO");
+    }
+  }
+
+  if (portaoAberto && (tempoAtual - momentoAberturaPortao >= tempoPortaoAberto)) {
+    portaoGaragem.write(0);
+    portaoAberto = false;
+    mostrarAcaoLCD("Garagem:", "FECHANDO PORTAO");
+  }
+
+  
+  //CONTROLE DO BUZZER E LED VERMELHO DO ALARME
+ 
+  if (alarmeDisparado) {
+    tone(pinoBuzzer, 1000);
+    if (tempoAtual - tempoAnteriorPisca >= 150) {
+      tempoAnteriorPisca = tempoAtual;
+      estadoLedAlarme = !estadoLedAlarme;
+    }
+    digitalWrite(alarme, estadoLedAlarme);
+
+  } else if (alarmeAtivo) {
+    noTone(pinoBuzzer);
+    if (tempoAtual - tempoAnteriorPisca >= 500) {
+      tempoAnteriorPisca = tempoAtual;
+      estadoLedAlarme = !estadoLedAlarme;
+    }
+    digitalWrite(alarme, estadoLedAlarme);
+
+  } else {
+    noTone(pinoBuzzer);
+    digitalWrite(alarme, LOW);
+    estadoLedAlarme = LOW;
+  }
+
+ 
+  // DISPLAY LCD 16x2
+  
+  if (alarmeDisparado) {
+    atualizarLCD("!! ALERTA !!", "INVASAO GARAGEM");
+  } else {
+    if (exibindoAcaoLCD && (tempoAtual - momentoMensagemLCD >= tempoMensagemLCD)) {
+      exibindoAcaoLCD = false;
+    }
+
+    if (!exibindoAcaoLCD) {
+      String linha1 = String("Luz:") + (luzLigada ? "ON " : "OFF") + " Alm:" + (alarmeAtivo ? "ON" : "OFF");
+      String linha2 = String("Portao: ") + (portaoAberto ? "ABERTO" : "FECHADO");
+      atualizarLCD(linha1, linha2);
+    }
+  }
+
+  
+  //MONITOR SERIAL
+  
+  if (tempoAtual - tempoAnteriorSerial >= 500) {
+    tempoAnteriorSerial = tempoAtual;
+    Serial.print("LDR: ");
+    Serial.print(leituraLDR);
+    Serial.print(" | Distancia: ");
+    Serial.print(distancia);
+    Serial.print(" cm | Portao: ");
+    Serial.println(portaoAberto ? "ABERTO" : "FECHADO");
+  }
+}
